@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
-import { Activity, Beef, CalendarDays, Dumbbell, LogIn, Scale, Utensils } from "lucide-react";
+import { Activity, Beef, CalendarDays, Dumbbell, LogIn, Scale, Sparkles, Utensils } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { createClient } from "@/lib/supabase/client";
 import { navyBodyFat, type DayType } from "@/lib/nutrition";
@@ -10,6 +10,7 @@ type Targets = Record<DayType, { label: string; calories: number; proteinMin: nu
 type LocalDefault = { place: string; order: string; kcal: number; protein: number; carbs: number; fat: number; note: string };
 export type MealEntry = { id: string; log_date: string; meal: string; item: string; calories: number; protein: number; carbs: number; fat: number; notes: string | null; created_at?: string };
 export type BodyEntry = { id: string; measured_on: string; weight_lbs: number; withings_bf_percent: number | null; waist_in: number; neck_in: number; navy_bf_percent: number; notes: string | null };
+type ParsedFood = { meal: string; item: string; calories: number; protein: number; carbs: number; fat: number; notes: string; confidence: "low" | "medium" | "high"; caveat?: string };
 
 function todaySgt() {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Singapore", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
@@ -20,6 +21,8 @@ export function TrackerClient({ hasSupabase, userEmail, initialMeals, initialBod
   const [meals, setMeals] = useState(initialMeals);
   const [body, setBody] = useState(initialBody);
   const [mealForm, setMealForm] = useState({ meal: "Lunch", item: "", calories: "", protein: "", carbs: "", fat: "", notes: "" });
+  const [foodDescription, setFoodDescription] = useState("");
+  const [parsedFood, setParsedFood] = useState<ParsedFood | null>(null);
   const [bodyForm, setBodyForm] = useState({ weight: "", withings: "", waist: "", neck: "", notes: "" });
   const [message, setMessage] = useState("");
   const [pending, startTransition] = useTransition();
@@ -28,6 +31,34 @@ export function TrackerClient({ hasSupabase, userEmail, initialMeals, initialBod
 
   async function login() { window.location.href = "/login"; }
   async function logout() { const supabase = createClient(); await supabase.auth.signOut(); window.location.reload(); }
+
+  async function parseFoodDescription() {
+    if (!foodDescription.trim()) { setMessage("Describe what you ate first."); return; }
+    setMessage("Parsing food description...");
+    try {
+      const response = await fetch("/api/parse-food", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ description: foodDescription, meal: mealForm.meal }),
+      });
+      const data = await response.json();
+      if (!response.ok || data.error) throw new Error(data.error || "Parser failed");
+      const parsed = data.parsed as ParsedFood;
+      setParsedFood(parsed);
+      setMealForm({
+        meal: parsed.meal || mealForm.meal,
+        item: parsed.item,
+        calories: String(parsed.calories),
+        protein: String(parsed.protein),
+        carbs: String(parsed.carbs),
+        fat: String(parsed.fat),
+        notes: [parsed.notes, parsed.caveat, data.source ? `Parser: ${data.source}` : ""].filter(Boolean).join(" "),
+      });
+      setMessage("Parsed estimate ready. Review it, then log.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Parser failed");
+    }
+  }
 
   function addMeal() {
     const row: MealEntry = { id: crypto.randomUUID(), log_date: todaySgt(), meal: mealForm.meal, item: mealForm.item, calories: Number(mealForm.calories || 0), protein: Number(mealForm.protein || 0), carbs: Number(mealForm.carbs || 0), fat: Number(mealForm.fat || 0), notes: mealForm.notes || null };
@@ -69,6 +100,16 @@ export function TrackerClient({ hasSupabase, userEmail, initialMeals, initialBod
       <section className="mt-6 grid gap-6 lg:grid-cols-[1.1fr_0.9fr]">
         <div className="rounded-3xl border border-white/10 bg-white/[0.04] p-6"><div className="flex items-center gap-2"><Activity className="text-lime-300"/><h2 className="text-2xl font-semibold">Today so far ({target.label})</h2></div><div className="mt-5 grid gap-4 sm:grid-cols-4">{[["Calories", totals.calories, target.calories, "kcal"], ["Protein", totals.protein, target.proteinMin, "g min"], ["Carbs", totals.carbs, null, "g"], ["Fat", totals.fat, target.fatMax, "g cap"]].map(([label, val, cap, unit]) => <div key={String(label)} className="rounded-2xl bg-black/25 p-4"><p className="text-sm text-stone-400">{label}</p><p className="mt-1 text-2xl font-semibold">{Math.round(Number(val))}</p><p className="text-xs text-stone-400">{cap ? `/ ${cap} ${unit}` : unit}</p></div>)}</div><p className="mt-4 text-stone-300">Remaining: <b className={remaining < 0 ? "text-amber-300" : "text-lime-300"}>{remaining} kcal</b>. Protein remaining to floor: <b>{Math.max(0, target.proteinMin - totals.protein)}g</b>. {totals.protein < 65 ? "⚠️ If this is after lunch, protein is behind pace." : "Protein pacing looks workable."}</p></div>
         <div className="rounded-3xl border border-white/10 bg-white/[0.04] p-6"><div className="flex items-center gap-2"><Dumbbell className="text-lime-300"/><h2 className="text-2xl font-semibold">Rules baked in</h2></div><ul className="mt-4 space-y-3 text-sm text-stone-300"><li>• Restaurant entries are shown as one best estimate, but trend analysis treats them as ±100 kcal.</li><li>• Lower-ab fat is last-depot biology, not age or failure.</li><li>• Assessments bias 14-day and 30-day deltas, not single readings.</li><li>• Refeed = programmed 2,400 kcal maintenance day, not a cheat.</li></ul></div>
+      </section>
+
+      <section className="mt-6 rounded-3xl border border-lime-300/20 bg-lime-300/[0.06] p-6">
+        <div className="flex items-center gap-2"><Sparkles className="text-lime-300"/><h2 className="text-2xl font-semibold">Natural-language meal parser</h2></div>
+        <p className="mt-2 text-sm text-stone-300">Type it like a chat message — e.g. “GYG chicken bowl with cheese” or “2 eggs, sourdough toast, whey shake”. The parser estimates one best macro line, then pre-fills the manual log for review.</p>
+        <div className="mt-4 grid gap-3 lg:grid-cols-[1fr_auto]">
+          <textarea className="input min-h-28" value={foodDescription} onChange={e=>setFoodDescription(e.target.value)} placeholder="Describe what you ate..." />
+          <Button className="h-fit lg:mt-8" disabled={pending} onClick={parseFoodDescription}>Parse food</Button>
+        </div>
+        {parsedFood && <div className="mt-4 rounded-2xl bg-black/25 p-4 text-sm text-stone-200"><b>{parsedFood.item}</b> — ~{parsedFood.calories} kcal | P: {parsedFood.protein}g C: {parsedFood.carbs}g F: {parsedFood.fat}g <span className="text-stone-400">({parsedFood.confidence} confidence)</span>{parsedFood.caveat && <p className="mt-1 text-amber-200">{parsedFood.caveat}</p>}</div>}
       </section>
 
       <section className="mt-6 grid gap-6 lg:grid-cols-2"><div className="rounded-3xl border border-white/10 bg-white/[0.04] p-6"><div className="flex items-center gap-2"><Utensils className="text-lime-300"/><h2 className="text-2xl font-semibold">Log meal</h2></div><div className="mt-4 grid gap-3 sm:grid-cols-2"><input className="input" value={mealForm.meal} onChange={e=>setMealForm({...mealForm, meal:e.target.value})} placeholder="Meal"/><input className="input" value={mealForm.item} onChange={e=>setMealForm({...mealForm, item:e.target.value})} placeholder="Item"/><input className="input" value={mealForm.calories} onChange={e=>setMealForm({...mealForm, calories:e.target.value})} placeholder="Calories" type="number"/><input className="input" value={mealForm.protein} onChange={e=>setMealForm({...mealForm, protein:e.target.value})} placeholder="Protein g" type="number"/><input className="input" value={mealForm.carbs} onChange={e=>setMealForm({...mealForm, carbs:e.target.value})} placeholder="Carbs g" type="number"/><input className="input" value={mealForm.fat} onChange={e=>setMealForm({...mealForm, fat:e.target.value})} placeholder="Fat g" type="number"/><input className="input sm:col-span-2" value={mealForm.notes} onChange={e=>setMealForm({...mealForm, notes:e.target.value})} placeholder="Notes / estimate basis"/></div><Button className="mt-4" disabled={pending} onClick={addMeal}>Log meal</Button>{message && <p className="mt-3 text-sm text-lime-200">{message}</p>}</div>
